@@ -14,7 +14,9 @@
 # Web themes are downloaded once into ~/.local/share/md2pdf and cached.
 #
 # Pipeline: marked (GFM) → styled HTML → headless Chrome --print-to-pdf.
-# Requires: node/npx, Google Chrome.
+# Requires: node/npx. Uses installed Chrome/Chromium if present; otherwise
+# auto-downloads chrome-headless-shell on first run (cached). Override the
+# browser binary with $MD2PDF_CHROME.
 
 set -euo pipefail
 
@@ -39,12 +41,43 @@ input="${args[0]}"
 [[ -f "$input" ]] || { echo "md2pdf: file not found: $input" >&2; exit 1; }
 output="${args[1]:-${input%.*}.pdf}"
 
-chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-if [[ ! -x "$chrome" ]]; then
-  chrome="$(command -v chromium || command -v google-chrome || true)"
-  [[ -n "$chrome" ]] || { echo "md2pdf: Google Chrome not found" >&2; exit 1; }
-fi
 command -v npx >/dev/null || { echo "md2pdf: npx (Node.js) not found" >&2; exit 1; }
+
+# --- Browser resolution ------------------------------------------------------
+# Order: $MD2PDF_CHROME override → installed Chrome/Chromium → previously
+# auto-installed chrome-headless-shell → auto-install headless shell.
+browsers_dir="${XDG_DATA_HOME:-$HOME/.local/share}/md2pdf/browsers"
+
+find_cached_shell() {
+  ls -t "$browsers_dir"/chrome-headless-shell/*/chrome-headless-shell-*/chrome-headless-shell 2>/dev/null | head -1
+}
+
+resolve_chrome() {
+  if [[ -n "${MD2PDF_CHROME:-}" ]]; then
+    [[ -x "$MD2PDF_CHROME" ]] || { echo "md2pdf: \$MD2PDF_CHROME is not executable: $MD2PDF_CHROME" >&2; exit 1; }
+    echo "$MD2PDF_CHROME"; return
+  fi
+  local candidate
+  for candidate in \
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+    "/Applications/Chromium.app/Contents/MacOS/Chromium"; do
+    [[ -x "$candidate" ]] && { echo "$candidate"; return; }
+  done
+  for candidate in google-chrome google-chrome-stable chromium chromium-browser; do
+    command -v "$candidate" 2>/dev/null && return
+  done
+  candidate="$(find_cached_shell)"
+  [[ -n "$candidate" ]] && { echo "$candidate"; return; }
+  echo "md2pdf: no Chrome/Chromium found — downloading chrome-headless-shell (one-time)..." >&2
+  mkdir -p "$browsers_dir"
+  npx -y @puppeteer/browsers install chrome-headless-shell@stable --path "$browsers_dir" >&2 \
+    || { echo "md2pdf: failed to download chrome-headless-shell" >&2; exit 1; }
+  candidate="$(find_cached_shell)"
+  [[ -n "$candidate" ]] || { echo "md2pdf: chrome-headless-shell install did not produce a binary" >&2; exit 1; }
+  echo "$candidate"
+}
+
+chrome="$(resolve_chrome)"
 
 # --- Theme definitions ------------------------------------------------------
 # Each theme sets the CSS variables consumed by the shared layout CSS below.

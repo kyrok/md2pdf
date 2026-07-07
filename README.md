@@ -22,8 +22,13 @@ Google Chrome (`--print-to-pdf`). No LaTeX, no pandoc, nothing to configure.
 ## Requirements
 
 - macOS or Linux with Bash
-- Node.js (for `npx marked`)
-- Google Chrome (or Chromium on PATH)
+- Node.js (for `npx`)
+
+That's it — if no Chrome/Chromium is installed, md2pdf downloads
+[`chrome-headless-shell`](https://developer.chrome.com/blog/chrome-headless-shell)
+on first run (one-time, cached in `~/.local/share/md2pdf/browsers/`).
+An installed Google Chrome or Chromium is used automatically when present;
+override the browser binary with `MD2PDF_CHROME=/path/to/chrome`.
 
 ## Install
 
@@ -62,4 +67,4 @@ Each built-in theme is a ~10-line CSS-variable block in `bin/md2pdf`
 
 ## License
 
-MIT © Kyrok
+MIT
