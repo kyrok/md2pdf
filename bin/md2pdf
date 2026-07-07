@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# md2pdf — render a Markdown file to a print-styled A4 PDF.
+#
+# Usage: md2pdf [options] INPUT.md [OUTPUT.pdf]
+#   OUTPUT defaults to INPUT with .pdf extension.
+#
+# Options:
+#   -t, --theme NAME   built-in: clean (default) | serif | minimal | compact | slate
+#                      web:      github | github-dark | modest | air | splendor | retro
+#   --css FILE         use a custom CSS file instead of a built-in theme
+#   -l, --list-themes  list available themes
+#   -h, --help         show this help
+#
+# Web themes are downloaded once into ~/.local/share/md2pdf and cached.
+#
+# Pipeline: marked (GFM) → styled HTML → headless Chrome --print-to-pdf.
+# Requires: node/npx, Google Chrome.
+
+set -euo pipefail
+
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
+
+theme="clean"
+custom_css=""
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    -l|--list-themes) echo "clean serif minimal compact slate github github-dark modest air splendor retro"; exit 0 ;;
+    -t|--theme) theme="${2:?md2pdf: --theme needs a value}"; shift 2 ;;
+    --css) custom_css="${2:?md2pdf: --css needs a file}"; shift 2 ;;
+    -*) echo "md2pdf: unknown option: $1" >&2; usage >&2; exit 1 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+
+[[ ${#args[@]} -ge 1 ]] || { usage >&2; exit 1; }
+input="${args[0]}"
+[[ -f "$input" ]] || { echo "md2pdf: file not found: $input" >&2; exit 1; }
+output="${args[1]:-${input%.*}.pdf}"
+
+chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+if [[ ! -x "$chrome" ]]; then
+  chrome="$(command -v chromium || command -v google-chrome || true)"
+  [[ -n "$chrome" ]] || { echo "md2pdf: Google Chrome not found" >&2; exit 1; }
+fi
+command -v npx >/dev/null || { echo "md2pdf: npx (Node.js) not found" >&2; exit 1; }
+
+# --- Theme definitions ------------------------------------------------------
+# Each theme sets the CSS variables consumed by the shared layout CSS below.
+theme_vars() {
+  case "$1" in
+    clean) cat <<'CSS'
+  :root {
+    --body-font: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --mono-font: "SF Mono", Menlo, Consolas, monospace;
+    --body-size: 9.5pt; --line-height: 1.45;
+    --text: #1a1a1a; --accent: #1a1a1a; --muted-border: #999;
+    --th-bg: #ececec; --code-bg: #f2f2f2; --quote-bg: #f7f7f7; --quote-border: #666;
+    --h2-border: 1.5pt solid var(--accent);
+    --page-margin: 18mm 16mm 20mm 16mm;
+  }
+CSS
+      ;;
+    serif) cat <<'CSS'
+  :root {
+    --body-font: "Iowan Old Style", Georgia, "Times New Roman", serif;
+    --mono-font: "SF Mono", Menlo, Consolas, monospace;
+    --body-size: 10pt; --line-height: 1.55;
+    --text: #201d1a; --accent: #5c3a21; --muted-border: #b0a89e;
+    --th-bg: #f0ebe3; --code-bg: #f5f1ea; --quote-bg: #faf7f2; --quote-border: #5c3a21;
+    --h2-border: 1pt solid var(--accent);
+    --page-margin: 22mm 20mm 24mm 20mm;
+  }
+  h1, h2, h3, h4 { font-family: var(--body-font); }
+CSS
+      ;;
+    minimal) cat <<'CSS'
+  :root {
+    --body-font: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --mono-font: "SF Mono", Menlo, Consolas, monospace;
+    --body-size: 9.5pt; --line-height: 1.5;
+    --text: #222; --accent: #222; --muted-border: #ddd;
+    --th-bg: transparent; --code-bg: #f7f7f7; --quote-bg: transparent; --quote-border: #ccc;
+    --h2-border: none;
+    --page-margin: 20mm 18mm 22mm 18mm;
+  }
+  th, td { border-left: none; border-right: none; border-top: none; }
+  th { border-bottom: 1pt solid #222; }
+  h2 { padding-bottom: 0; }
+CSS
+      ;;
+    compact) cat <<'CSS'
+  :root {
+    --body-font: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --mono-font: "SF Mono", Menlo, Consolas, monospace;
+    --body-size: 8.5pt; --line-height: 1.35;
+    --text: #1a1a1a; --accent: #1a1a1a; --muted-border: #999;
+    --th-bg: #ececec; --code-bg: #f2f2f2; --quote-bg: #f7f7f7; --quote-border: #666;
+    --h2-border: 1pt solid var(--accent);
+    --page-margin: 12mm 11mm 14mm 11mm;
+  }
+  h1 { font-size: 14pt; } h2 { font-size: 11pt; margin-top: 12pt; } h3 { font-size: 9.5pt; }
+  table { font-size: 7.8pt; } th, td { padding: 2pt 4pt; }
+CSS
+      ;;
+    slate) cat <<'CSS'
+  :root {
+    --body-font: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --mono-font: "SF Mono", Menlo, Consolas, monospace;
+    --body-size: 9.5pt; --line-height: 1.45;
+    --text: #1e293b; --accent: #1d4ed8; --muted-border: #94a3b8;
+    --th-bg: #e2e8f0; --code-bg: #f1f5f9; --quote-bg: #eff6ff; --quote-border: #1d4ed8;
+    --h2-border: 1.5pt solid var(--accent);
+    --page-margin: 18mm 16mm 20mm 16mm;
+  }
+  h1, h2 { color: var(--accent); }
+  a { color: var(--accent); }
+CSS
+      ;;
+    *) echo "md2pdf: unknown theme: $1 (try --list-themes)" >&2; exit 1 ;;
+  esac
+}
+
+layout_css() { cat <<'CSS'
+  @page { size: A4; margin: var(--page-margin); }
+  * { box-sizing: border-box; }
+  body { font-family: var(--body-font); font-size: var(--body-size); line-height: var(--line-height); color: var(--text); margin: 0; }
+  h1 { font-size: 17pt; margin: 0 0 4pt; letter-spacing: -0.02em; }
+  h1 + p { margin-top: 2pt; }
+  h2 { font-size: 12.5pt; margin: 18pt 0 6pt; padding-bottom: 3pt; border-bottom: var(--h2-border); page-break-after: avoid; }
+  h3 { font-size: 10.5pt; margin: 13pt 0 5pt; page-break-after: avoid; }
+  h4 { font-size: 9.5pt; margin: 11pt 0 4pt; page-break-after: avoid; }
+  p { margin: 5pt 0; }
+  table { border-collapse: collapse; width: 100%; margin: 6pt 0 9pt; page-break-inside: auto; font-size: 8.6pt; }
+  th, td { border: 0.5pt solid var(--muted-border); padding: 3pt 5pt; text-align: left; vertical-align: top; }
+  th { background: var(--th-bg); font-weight: 600; }
+  tr { page-break-inside: avoid; }
+  code { font-family: var(--mono-font); font-size: 8.3pt; background: var(--code-bg); padding: 0.5pt 2.5pt; border-radius: 2pt; }
+  pre { background: var(--code-bg); border: 0.5pt solid var(--muted-border); border-radius: 3pt; padding: 6pt 8pt; overflow-x: hidden; white-space: pre-wrap; page-break-inside: avoid; }
+  pre code { background: none; padding: 0; }
+  blockquote { margin: 7pt 0; padding: 5pt 10pt; border-left: 2.5pt solid var(--quote-border); background: var(--quote-bg); }
+  blockquote p { margin: 3pt 0; }
+  hr { border: 0; border-top: 0.75pt solid var(--muted-border); margin: 13pt 0; }
+  ul, ol { margin: 5pt 0; padding-left: 16pt; }
+  li { margin: 2pt 0; }
+  img { max-width: 100%; }
+  strong { font-weight: 650; }
+CSS
+}
+
+# --- Web themes (downloaded once, cached) -----------------------------------
+cache_dir="${XDG_DATA_HOME:-$HOME/.local/share}/md2pdf"
+
+web_theme_url() {
+  case "$1" in
+    github)      echo "https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.9.0/github-markdown-light.min.css" ;;
+    github-dark) echo "https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.9.0/github-markdown-dark.min.css" ;;
+    modest)      echo "https://cdn.jsdelivr.net/gh/markdowncss/modest/css/modest.css" ;;
+    air)         echo "https://cdn.jsdelivr.net/gh/markdowncss/air/css/air.css" ;;
+    splendor)    echo "https://cdn.jsdelivr.net/gh/markdowncss/splendor/css/splendor.css" ;;
+    retro)       echo "https://cdn.jsdelivr.net/gh/markdowncss/retro/css/retro.css" ;;
+    *) return 1 ;;
+  esac
+}
+
+fetch_web_theme() {
+  local name="$1" file="$cache_dir/$1.css" url
+  if [[ ! -s "$file" ]]; then
+    url="$(web_theme_url "$name")"
+    mkdir -p "$cache_dir"
+    curl -fsSL -o "$file" "$url" \
+      || { echo "md2pdf: failed to download theme '$name' ($url)" >&2; exit 1; }
+  fi
+  cat "$file"
+}
+
+# Print adjustments layered on top of screen-oriented web themes.
+web_print_css() {
+  local name="$1"
+  cat <<'CSS'
+  @page { size: A4; margin: 15mm 14mm 17mm 14mm; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body, .markdown-body { max-width: none !important; padding: 0 !important; margin: 0 !important; }
+  h1, h2, h3, h4 { page-break-after: avoid; }
+  tr, pre, blockquote { page-break-inside: avoid; }
+  table { page-break-inside: auto; }
+  img { max-width: 100%; }
+CSS
+  case "$name" in
+    github|github-dark) echo '  .markdown-body { font-size: 12px; }' ;;
+    *) echo '  body { font-size: 12px; }' ;;
+  esac
+  if [[ "$name" == "github-dark" ]]; then
+    echo '  html, body { background: #0d1117; }'
+  fi
+}
+
+# Document title from first markdown H1, fallback to filename.
+title="$(sed -n 's/^# \{1,\}//p' "$input" | head -1)"
+[[ -n "$title" ]] || title="$(basename "${input%.*}")"
+
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+
+npx -y marked --gfm -i "$input" -o "$workdir/body.html"
+
+body_class=""
+if [[ -n "$custom_css" ]]; then
+  [[ -f "$custom_css" ]] || { echo "md2pdf: css file not found: $custom_css" >&2; exit 1; }
+  css="$(cat "$custom_css")"
+elif web_theme_url "$theme" >/dev/null 2>&1; then
+  css="$(fetch_web_theme "$theme")
+$(web_print_css "$theme")"
+  case "$theme" in github|github-dark) body_class=' class="markdown-body"' ;; esac
+else
+  css="$(theme_vars "$theme")
+$(layout_css)"
+fi
+
+cat > "$workdir/full.html" <<EOF
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>${title}</title>
+<style>
+${css}
+</style>
+</head>
+<body${body_class}>
+$(cat "$workdir/body.html")
+</body>
+</html>
+EOF
+
+"$chrome" --headless --disable-gpu --no-pdf-header-footer \
+  --print-to-pdf="$output" "$workdir/full.html" >/dev/null 2>&1
+
+echo "$output"
